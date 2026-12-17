@@ -120,18 +120,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
             let transform = NSAffineTransform()
             transform.translateX(by: 9, yBy: 9)
-            transform.rotate(byDegrees: -35)
+            transform.rotate(byDegrees: -30)
             transform.concat()
 
             // Bean body
-            let bean = NSBezierPath(ovalIn: NSRect(x: -5, y: -7, width: 10, height: 14))
+            let bean = NSBezierPath(ovalIn: NSRect(x: -6, y: -7.75, width: 12, height: 15.5))
 
             // Center crease (S-curve)
             let crease = NSBezierPath()
             crease.move(to: NSPoint(x: 0, y: -5.5))
             crease.curve(to: NSPoint(x: 0, y: 5.5),
-                         controlPoint1: NSPoint(x: 2.2, y: -2),
-                         controlPoint2: NSPoint(x: -2.2, y: 2))
+                         controlPoint1: NSPoint(x: 3.5, y: -2.5),
+                         controlPoint2: NSPoint(x: -3.5, y: 2.5))
             crease.lineCapStyle = .round
 
             NSColor.black.set()
@@ -139,13 +139,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 bean.fill()
                 // Punch the crease out of the filled bean.
                 NSGraphicsContext.current?.compositingOperation = .clear
-                crease.lineWidth = 1.5
+                crease.lineWidth = 2
                 crease.stroke()
                 NSGraphicsContext.current?.compositingOperation = .sourceOver
             } else {
-                bean.lineWidth = 1.4
+                bean.lineWidth = 1.5
                 bean.stroke()
-                crease.lineWidth = 1.2
+                crease.lineWidth = 1.5
                 crease.stroke()
             }
             return true
