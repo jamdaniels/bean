@@ -9,17 +9,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private static let keepDisplayAwakeKey = "keepDisplayAwake"
     private static let activeIcon = beanIcon(filled: true)
     private static let inactiveIcon = beanIcon(filled: false)
-    private static let presets: [(title: String, seconds: TimeInterval)] = [
-        ("15 Minutes", 15 * 60),
-        ("30 Minutes", 30 * 60),
-        ("1 Hour", 60 * 60),
-        ("2 Hours", 2 * 60 * 60),
-    ]
 
     private var statusItem: NSStatusItem!
     private var activity: NSObjectProtocol?
-    private var timer: Timer?
-    private var endDate: Date?
+    private var isMenuOpen = false
 
     private var isActive: Bool { activity != nil }
 
@@ -31,11 +24,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Lifecycle
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Run only once, e.g. when Bean is opened from the DMG while the installed copy is running.
+        let others = NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "")
+            .filter { $0 != .current }
+        if !others.isEmpty {
+            NSApp.terminate(nil)
+            return
+        }
+
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         guard let button = statusItem.button else { return }
         button.target = self
-        button.action = #selector(clicked)
-        button.sendAction(on: [.leftMouseUp, .rightMouseDown])
+        button.action = #selector(toggle) // used by accessibility (VoiceOver press)
+
+        // Handle clicks on mouse-down, like native menu bar items. Doing it here instead of in the
+        // button's action keeps the button from tracking the click, which would otherwise swallow
+        // the next click after the menu closes.
+        NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+            guard let self,
+                  !self.isMenuOpen,
+                  !event.modifierFlags.contains(.command),
+                  event.window == self.statusItem.button?.window
+            else { return event }
+            if event.type == .rightMouseDown || event.modifierFlags.contains(.control) {
+                self.showMenu()
+            } else {
+                self.toggle()
+            }
+            return nil
+        }
         refresh()
     }
 
@@ -45,55 +62,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - Actions
 
-    @objc private func clicked() {
-        if let event = NSApp.currentEvent,
-           event.type == .rightMouseDown || event.modifierFlags.contains(.control) {
-            showMenu()
-        } else {
-            toggle()
-        }
-    }
-
     @objc private func toggle() {
         isActive ? stop() : start()
-    }
-
-    @objc private func startPreset(_ sender: NSMenuItem) {
-        guard let duration = sender.representedObject as? TimeInterval else { return }
-        start(for: duration)
     }
 
     @objc private func toggleDisplayAwake() {
         keepDisplayAwake.toggle()
         if isActive {
-            // Re-assert with updated display sleep option, preserving any active timer.
-            replaceActivity()
-            refresh()
+            start()
         }
     }
 
-    private func start(for duration: TimeInterval? = nil) {
-        timer?.invalidate()
-        timer = nil
-        endDate = nil
-
-        replaceActivity()
-
-        if let duration {
-            let fireDate = Date().addingTimeInterval(duration)
-            endDate = fireDate
-            let t = Timer(fire: fireDate, interval: 0, repeats: false) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    self?.stop()
-                }
-            }
-            RunLoop.main.add(t, forMode: .common)
-            timer = t
-        }
-        refresh()
-    }
-
-    private func replaceActivity() {
+    private func start() {
         let previous = activity
         var options: ProcessInfo.ActivityOptions = .idleSystemSleepDisabled
         if keepDisplayAwake {
@@ -106,12 +86,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let previous {
             ProcessInfo.processInfo.endActivity(previous)
         }
+        refresh()
     }
 
     private func stop() {
-        timer?.invalidate()
-        timer = nil
-        endDate = nil
         if let activity {
             ProcessInfo.processInfo.endActivity(activity)
             self.activity = nil
@@ -124,27 +102,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func showMenu() {
         let menu = NSMenu()
 
-        let toggleTitle: String
-        if let endDate {
-            toggleTitle = "Keep Awake (until \(endDate.formatted(date: .omitted, time: .shortened)))"
-        } else {
-            toggleTitle = "Keep Awake"
-        }
-        let toggleItem = NSMenuItem(title: toggleTitle, action: #selector(toggle), keyEquivalent: "")
+        let toggleItem = NSMenuItem(title: "Keep Awake", action: #selector(toggle), keyEquivalent: "")
         toggleItem.target = self
         toggleItem.state = isActive ? .on : .off
         menu.addItem(toggleItem)
-
-        let timerMenu = NSMenu()
-        for preset in Self.presets {
-            let item = NSMenuItem(title: preset.title, action: #selector(startPreset(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = preset.seconds
-            timerMenu.addItem(item)
-        }
-        let timerItem = NSMenuItem(title: "Keep Awake For", action: nil, keyEquivalent: "")
-        timerItem.submenu = timerMenu
-        menu.addItem(timerItem)
 
         menu.addItem(.separator())
 
@@ -155,15 +116,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let loginItem = NSMenuItem(title: "Launch at Login", action: #selector(toggleLogin), keyEquivalent: "")
         loginItem.target = self
-        loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        switch SMAppService.mainApp.status {
+        case .enabled: loginItem.state = .on
+        case .requiresApproval: loginItem.state = .mixed // clicking opens System Settings
+        default: loginItem.state = .off
+        }
         menu.addItem(loginItem)
 
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit Bean", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
 
-        statusItem.menu = menu
-        statusItem.button?.performClick(nil)
-        statusItem.menu = nil // so the next left-click toggles again
+        // Pop up during the mouse-down, so click-release and press-drag-release both work.
+        // Placed below the menu bar, left-aligned with the item; menus float a bit lower since macOS 26.
+        guard let button = statusItem.button, let frame = button.window?.frame else { return }
+        let gap: CGFloat = if #available(macOS 26, *) { 7 } else { 0 }
+        isMenuOpen = true
+        defer { isMenuOpen = false }
+        button.highlight(true)
+        menu.popUp(positioning: nil, at: NSPoint(x: frame.minX, y: frame.minY - gap), in: nil)
+        button.highlight(false)
     }
 
     @objc private func toggleLogin() {
@@ -186,17 +157,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func refresh() {
         guard let button = statusItem?.button else { return }
         button.image = isActive ? Self.activeIcon : Self.inactiveIcon
-        let label: String
-        if isActive {
-            let target = keepDisplayAwake ? "Mac and display" : "Mac"
-            if let endDate {
-                label = "Bean: keeping \(target) awake until \(endDate.formatted(date: .omitted, time: .shortened))"
-            } else {
-                label = "Bean: keeping \(target) awake"
-            }
-        } else {
-            label = "Bean: off"
-        }
+        let label = isActive
+            ? "Bean: keeping \(keepDisplayAwake ? "Mac and display" : "Mac") awake"
+            : "Bean: off"
         button.toolTip = label
         button.setAccessibilityLabel(label)
     }
