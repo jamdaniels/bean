@@ -14,6 +14,7 @@ swiftc -O -swift-version 6 -target "$(uname -m)-apple-macos$OS" main.swift -o "$
 xcrun actool Bean.icon --compile "$APP/Contents/Resources" --app-icon Bean \
     --platform macosx --minimum-deployment-target "$OS.0" \
     --output-partial-info-plist build/icon.plist >/dev/null
+rm -f build/icon.plist
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
